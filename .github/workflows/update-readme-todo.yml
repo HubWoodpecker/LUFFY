@@ -1,0 +1,115 @@
+name: Update README TODO List
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-readme-todo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout dev
+        uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Synchronize README TODO section
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import subprocess
+
+          root = pathlib.Path(".")
+          readme = root / "README.md"
+          text = readme.read_text(encoding="utf-8")
+
+          start_marker = "### 📝 Complete TODO List"
+          end_marker = "## 🤝 Contributing"
+          start = text.index(start_marker)
+          end = text.index(end_marker, start)
+          section = text[start:end]
+
+          entry_re = re.compile(
+              r"^- \[ \] \*\*(?P<path>.+?):(?P<line>\d+)\*\* - (?P<msg>.*)$"
+          )
+          entries = []
+          for line in section.splitlines():
+              match = entry_re.match(line)
+              if match:
+                  entries.append(
+                      {
+                          "path": match.group("path"),
+                          "line": int(match.group("line")),
+                          "msg": match.group("msg"),
+                      }
+                  )
+
+          todo_re = re.compile(r"#\s*TODO\s*:?\s*(.*)")
+
+          def scan_todos(path):
+              rows = []
+              for line_no, line in enumerate(
+                  pathlib.Path(path).read_text(encoding="utf-8").splitlines(), 1
+              ):
+                  match = todo_re.search(line)
+                  if match:
+                      message = match.group(1).strip()
+                      if message:
+                          rows.append({"path": path, "line": line_no, "msg": message})
+              return rows
+
+          all_python_files = [
+              path
+              for path in root.rglob("*.py")
+              if ".git" not in path.parts
+          ]
+          all_todo_count = sum(len(scan_todos(path)) for path in all_python_files)
+          print(f"Scanned {len(all_python_files)} Python files; found {all_todo_count} TODO comments")
+
+          subprocess.run(["git", "fetch", "--no-tags", "origin", "main"], check=True)
+          changed_files = subprocess.check_output(
+              ["git", "diff", "--name-only", "origin/main...HEAD", "--", "*.py"],
+              text=True,
+          ).splitlines()
+          changed_files = [path for path in changed_files if path.endswith(".py")]
+          print(f"Changed Python files on main-to-dev diff: {changed_files}")
+
+          changed_set = set(changed_files)
+          entries = [entry for entry in entries if entry["path"] not in changed_set]
+
+          for path in changed_files:
+              if pathlib.Path(path).exists():
+                  scanned = scan_todos(path)
+                  print(f"{path}: {len(scanned)} TODO comment(s) in dev")
+                  entries.extend(scanned)
+              else:
+                  print(f"Warning: changed file is missing in dev checkout: {path}")
+
+          entries.sort(key=lambda entry: (entry["path"], entry["line"]))
+          entry_lines = [
+              f"- [ ] **{entry['path']}:{entry['line']}** - {entry['msg']}"
+              for entry in entries
+          ]
+          new_section = start_marker + "\n\n" + "\n".join(entry_lines) + "\n\n"
+          readme.write_text(text[:start] + new_section + text[end:], encoding="utf-8")
+          print(f"README TODO section now contains {len(entries)} entries")
+          PY
+
+      - name: Commit and push README update
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          if git diff --cached --quiet; then
+            echo "README.md has no TODO section changes."
+          else
+            git commit -m "docs: synchronize README TODO list with dev implementation"
+            git push origin HEAD:dev
+          fi
